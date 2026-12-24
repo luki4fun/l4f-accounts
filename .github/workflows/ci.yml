@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # The store, service and router tests pass without a database by skipping, so each one runs
+  # against a real one here: what a green run says is only worth as much as that.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - db: sqlite
+            url: sqlite:///tmp/l4f-test/l4f_shared.db
+          - db: postgres
+            url: postgres://postgres:l4f-test-only@127.0.0.1:5432/l4f_test
+          - db: mariadb
+            url: mysql://root:l4f-test-only@127.0.0.1:3306/l4f_test
+    env:
+      L4F_TEST_DATABASE_URL: ${{ matrix.url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start the database
+        run: |
+          case "${{ matrix.db }}" in
+            sqlite) mkdir -p /tmp/l4f-test ;;
+            postgres)
+              docker run -d --name db -p 5432:5432 -e POSTGRES_PASSWORD=l4f-test-only -e POSTGRES_DB=l4f_test postgres:18
+              timeout 90 sh -c 'until docker exec db pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done' ;;
+            mariadb)
+              docker run -d --name db -p 3306:3306 -e MARIADB_ROOT_PASSWORD=l4f-test-only -e MARIADB_DATABASE=l4f_test mariadb:11.8
+              timeout 90 sh -c 'until docker exec db healthcheck.sh --connect --innodb_initialized; do sleep 1; done' ;;
+          esac
+      - run: cargo test --all-features --locked
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      # The pure core alone, as a server without a database uses it
+      - run: cargo test --locked
